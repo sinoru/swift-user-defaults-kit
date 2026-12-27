@@ -135,7 +135,9 @@ CI builds and tests in both configurations with Swift 6.3 and 6.4, on macOS, on 
 
 ### Running the benchmarks
 
-The measurements are a package of their own, under `Benchmarks`, so that the harness they run on — [Benchmark](https://github.com/ordo-one/benchmark) — is never among what a consumer of this one resolves. They read a scalar three ways: through the subscript, through the `object(forKey:)` cast ladder the decoder took over from, and through `integer(forKey:)`, which is Foundation's own accessor for the same key and stands as a floor. They also write a scalar, an array and a structure through the subscript, beside `set(_:forKey:)` wherever Foundation has one. Each runs against a `UserDefaults` suite of its own, emptied when it finishes.
+The measurements are a package of their own, under `Benchmarks`, so that the harness they run on — [Benchmark](https://github.com/ordo-one/benchmark) — is never among what a consumer of this one resolves. They read a value through the subscript beside the `object(forKey:)` cast the decoder took over from, for each kind of value a property list holds: every scalar, an array and a dictionary of each, at three sizes and at two depths. They read the values the kit encodes — an enumeration, a structure — which no cast stands beside, and the two reads that find nothing. An `Int` is also read through `integer(forKey:)`, which is Foundation's own accessor for the same key and stands as a floor. They also write a scalar, an array and a structure through the subscript, beside `set(_:forKey:)` wherever Foundation has one. Each runs against a `UserDefaults` suite of its own, emptied when it finishes.
+
+A value to be read is stored as Foundation builds one out of a property list's bytes, since that is what a process finds that did not write it. A value the same process has just set comes back as other objects on macOS — its strings still the Swift ones it was set with — and reading those is not what an app does when it launches.
 
 ```sh
 cd Benchmarks
@@ -151,7 +153,7 @@ swift package --disable-sandbox benchmark baseline update before
 swift package --disable-sandbox benchmark baseline compare before
 ```
 
-On macOS each run leaves eight empty property lists behind, one per suite: removing a suite takes its keys out, and the defaults daemon keeps an empty file where it was and puts it back if a process deletes it straight away. They are 42 bytes each and safe to delete afterwards:
+On macOS each run leaves an empty property list behind for every benchmark, one per suite: removing a suite takes its keys out, and the defaults daemon keeps an empty file where it was and puts it back if a process deletes it straight away. They are 42 bytes each and safe to delete afterwards:
 
 ```sh
 rm ~/Library/Preferences/UserDefaultsKitBenchmarks.*.plist

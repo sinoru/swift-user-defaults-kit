@@ -35,9 +35,10 @@ private enum SuiteError: Error, CustomStringConvertible {
 /// benchmark finishes.
 ///
 /// A suite each, so that no benchmark reads what another wrote. The suite starts with `"count"`
-/// holding `42`, which is what the reading benchmarks read.
+/// holding `42`, which is what the benchmarks that read an `Int` read, and with whatever `seed`
+/// stores beside it.
 ///
-/// The seed is read back and the suite synchronized before anything is measured, and it is the
+/// The count is read back and the suite synchronized before anything is measured, and it is the
 /// second that matters. SwiftPM runs a plugin in a sandbox that cannot write to the preferences
 /// directory, and on Darwin the defaults daemon turns down a write from a process that could not
 /// have made it itself. Nothing reports that at the call: the value is in this process's cache
@@ -53,11 +54,18 @@ private enum SuiteError: Error, CustomStringConvertible {
 /// the daemon leaves an empty property list where the suite was and puts it back if it is
 /// deleted from here.
 ///
+/// Emptied as well when the benchmark never starts. The harness runs no teardown for a benchmark
+/// whose setup threw, and by then the suite holds the count and whatever `seed` stored before it
+/// refused, so the setup takes those out itself on its way to failing.
+///
 /// - Parameters:
 ///   - name: The name the benchmark is reported and matched against a baseline under.
+///   - seed: Stores what the benchmark reads, and throws when the suite does not hand it back as
+///     the benchmark expects — a benchmark stopped here is one that would have measured a miss.
 ///   - body: The work to measure, handed the benchmark and its suite.
 func registerBenchmark(
     _ name: String,
+    seed: @escaping (_ userDefaults: UserDefaults) throws -> Void = { _ in },
     _ body: @escaping (_ benchmark: Benchmark, _ userDefaults: UserDefaults) -> Void
 ) {
     // The harness hands a teardown nothing, so the name is made here, where both closures can
@@ -71,14 +79,22 @@ func registerBenchmark(
             throw SuiteError.cannotOpen(suiteName)
         }
 
-        userDefaults.set(42, forKey: "count")
+        do {
+            userDefaults.set(42, forKey: "count")
 
-        guard userDefaults.integer(forKey: "count") == 42 else {
-            throw SuiteError.cannotReadBack(suiteName)
-        }
+            guard userDefaults.integer(forKey: "count") == 42 else {
+                throw SuiteError.cannotReadBack(suiteName)
+            }
 
-        guard userDefaults.synchronize() else {
-            throw SuiteError.cannotSynchronize(suiteName)
+            try seed(userDefaults)
+
+            guard userDefaults.synchronize() else {
+                throw SuiteError.cannotSynchronize(suiteName)
+            }
+        } catch {
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+
+            throw error
         }
 
         return userDefaults
