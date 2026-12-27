@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Reading a stored array or dictionary takes a fraction of what it did, and less than an `as?` cast of the same object where it holds strings, numbers, Booleans, dates or data. [Issue 1](https://github.com/sinoru/swift-user-defaults-kit/issues/1) reported a hundred-entry `[String: Date]` read through the subscript at about four times that cast. Two things changed underneath, both in [swift-property-list](https://github.com/sinoru/swift-property-list). Its decoder now builds an array, a dictionary and an optional itself, rather than through the containers the standard library asks for an element at a time. And on Apple platforms it reads a collection of those five kinds of value straight out of the stored object, with no value tree made of it first, which is what a read of a stored collection here now asks it for; away from them a read still walks the object into a tree and gets the first of the two alone. What a read returns is unchanged: the numeric types still read one another at every depth, a Boolean still is not a number, and a `nil` written inside a collection still reads back as `nil`. A value on its own reads in about what it did.
+
+  Instructions at the median, on one Mac with Swift 6.4.4, beside `object(forKey:) as? T`:
+
+  | A hundred of     |  1.1.0 |    Now | `as?` |
+  | ---------------- | -----: | -----: | ----: |
+  | `[String: Date]` | 1,785K |   310K |  456K |
+  | `[String: Int]`  | 1,792K |   295K |  511K |
+  | `[String]`       |   577K |   150K |  230K |
+  | `[Int]`          |   346K |    55K |  195K |
+  | `[Date]`         |   361K |    58K |  157K |
+  | structures       | 4,417K | 2,514K |     — |
+  | one `Int`        |   9.8K |   8.5K |  8.4K |
+  | one `Date`       |   9.0K |   8.9K |  8.0K |
+
+- An object that is not a property list reads as `nil`, where it was cast to the type asked for. Foundation stores no such object: `set(_:forKey:)` refuses one on every platform, on Apple platforms `register(defaults:)` does as well, and a property list read back from storage holds no number wider than the 64 bits this package reads. So the change reaches two things. One is a subclass of `UserDefaults` that hands such an object back from `object(forKey:)`: an `NSSet` no longer reads as a `Set`, nor an array of `NSURL` as `[URL]`, which none of Foundation's own accessors read them as either. The other is swift-corelibs-foundation, whose `register(defaults:)` takes whatever it is handed: a structure or a `Set` registered there as it is, rather than as the property list it encodes to, was read back through the cast and is not now. The same call on an Apple platform raises an exception.
+
+### Fixed
+
+- Reading a key that a subclass of `UserDefaults` answers with an `NSProxy`, or with a collection that holds one, gives `nil` rather than ending the process. A value the decoder could make nothing of was cast to the type asked for, and a cast asks an object what it is and every object inside it: messages, which a proxy forwards or answers with an exception Swift cannot catch. Nothing is sent to such an object now, as the entry above says. This holds for every type but `String`, `Data` and `URL`, which are read through `string(forKey:)`, `data(forKey:)` and `url(forKey:)` and end as those do. Foundation's own `UserDefaults` hands back no proxy, so nothing stored through it was affected.
+
 ## [1.1.0] - 2026-11-15
 
 ### Added

@@ -72,9 +72,14 @@ let package = Package(
         // From 1.0.0 it brings swift-core-foundation-kit with it, which is what tells a stored object
         // apart by its CoreFoundation type ID on Apple platforms. Other platforms resolve that
         // package and build none of it.
+        //
+        // A commit rather than a version, until the release after 1.0.0 is tagged: decoding from
+        // the object `UserDefaults` hands back, without a tree made of it first, is not in one
+        // yet. SwiftPM refuses a package required by version that depends on one by revision, so
+        // this goes back to `from:` with that release, and before this package is tagged again.
         .package(
             url: "https://github.com/sinoru/swift-property-list.git",
-            from: "1.0.0",
+            revision: "a8069d5a4c8665c8814e64aa5d0b8a6669bed987",
             traits: [.defaults, "ValueFoundation"]
         ),
     ],

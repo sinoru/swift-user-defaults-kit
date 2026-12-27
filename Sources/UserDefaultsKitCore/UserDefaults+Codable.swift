@@ -53,6 +53,9 @@ extension UserDefaults {
     ///   exactly `0` or `1`. A stored `2` reads as `nil`, where `bool(forKey:)` would say `true`.
     ///   This does not run the other way: a stored `<true/>` asked for as a number reads as `nil`,
     ///   because a property list does keep those apart and `defaults(1)` prints them differently.
+    /// - An object that is not a property list reads as `nil`. Foundation stores none, so this
+    ///   takes a subclass that hands one back from `object(forKey:)` or, on
+    ///   swift-corelibs-foundation, a value `register(defaults:)` should have refused and did not.
     /// - A value of an unrelated kind reads back as `nil`, letting a caller's default take over.
     ///   This is deliberately stricter than `integer(forKey:)` and its siblings, which flatten a
     ///   mismatch into `0`.
@@ -101,20 +104,85 @@ extension UserDefaults {
                 //
                 // Trying the cast afterwards is what keeps a string that genuinely is `$null`:
                 // decoding one into a non-optional `String` fails, and the cast returns what was
-                // stored. It also covers whatever the decoder has no way to build — including a
-                // stored value too wide for `PropertyListValue` to carry.
+                // stored. That is all the cast is for. It is tried on a property list the decoder
+                // found a sentinel in, and on nothing else.
                 //
                 // The stored object is walked once here. Reaching `PropertyListDecoder` meant
                 // serializing it to `Data` and scanning that back first, and meant living with what
                 // that decoder will not do: it refuses a top-level fragment, which is what a
                 // `String`-backed enum is stored as, and it applies its numeric coercions only at
                 // the top rather than at every depth.
+
+                #if canImport(ObjectiveC)
+                // A stored collection is handed to the decoder as the object it is. Asked for an
+                // array or a dictionary of strings, numbers, booleans, dates or data, the decoder
+                // reads the elements out of the object and builds no tree of them at all, and
+                // anything else it walks into a tree as the code below does.
+                //
+                // Only a collection, because the tree is in hand below for more than decoding: it
+                // is what says whether the whole value is the sentinel, which a collection cannot
+                // be.
+                //
+                // Only where there is an Objective-C runtime, because that is where the decoder
+                // reads elements out of the object. Elsewhere it would make the tree as the code
+                // below does, and the two class checks would buy nothing.
+                //
+                // The checks are asked of the object's class, and neither of the object nor of the
+                // `Any` it came in. Asked of the existential they are the general dynamic cast, and
+                // each one that fails costs about 4.5k instructions: every read of a number took
+                // twice what it had. Asked of the object they are `isKindOfClass:`, which is a
+                // message, and a proxy answers a message by forwarding it or by raising. A subclass
+                // of `UserDefaults` is free to hand one back, and one that raises takes the process
+                // with it. `CFGetTypeID` sends one too. Asked of the class nothing is sent, a proxy
+                // is no collection because its class is not one, and the two checks cost the same
+                // 20 ns the message did. `Swift.type(of:)` in full, because `type` here is this
+                // subscript's parameter.
+                //
+                // And a type that holds no reference is not asked at all. No array and no
+                // dictionary is such a type, so nothing the decoder would have read out of the
+                // object is kept from it, and a number, a date and a Boolean are such types, which
+                // is most of what is read: with the checks, 20 ns was 5% of a read of one, and a
+                // `Date` took longer to read than before this branch was here. `_isPOD` is the
+                // standard library's and underscored, and nothing official answers the question
+                // while a program runs: `BitwiseCopyable` is a marker, which a type cannot be asked
+                // about. It is a hint and no more. Whichever way it answers, the code below reads
+                // the same value out of the same object.
+                if !_isPOD(T.self),
+                    case let kind = Swift.type(of: value),
+                    kind is NSArray.Type || kind is NSDictionary.Type
+                {
+                    do {
+                        return try PropertyListValueDecoder()
+                            .decode(T.self, fromPropertyList: value)
+                    } catch DecodingError.valueNotFound {
+                        // A sentinel inside the value, as below. The decoder found it in a tree,
+                        // so the object is a property list all the way down.
+                        return value as? T
+                    } catch {
+                        // Every other refusal is a real one, as below, and that the object is no
+                        // property list is one of them.
+                        return nil
+                    }
+                }
+                #endif
+
                 guard let propertyList = PropertyListValue(propertyList: value) else {
-                    // Nothing the value model can carry, which takes a 128-bit stored number to
-                    // reach. The cast is unlikely to do better — on Linux such a value arrives as a
-                    // type private to swift-corelibs-foundation, so it answers nothing — but it
-                    // costs a line and is the only thing left to try.
-                    return value as? T
+                    // An object that is no property list reads as `nil`, and is not cast.
+                    //
+                    // Nothing Foundation stores is one. `set(_:forKey:)` refuses it on every
+                    // platform, on Darwin `register(defaults:)` does as well, and neither format a
+                    // property list is kept in reads a number back wider than the 64 bits the
+                    // value model carries. What is left is what a subclass hands back and what
+                    // swift-corelibs-foundation lets `register(defaults:)` take.
+                    //
+                    // A cast of those asks the object what it is, and every object in it, which
+                    // are messages. A proxy answers a message by forwarding it or by raising an
+                    // exception Swift cannot catch, and one can be anywhere a cast reaches: in an
+                    // array, behind a dictionary's key, in a set. Looking for it first means
+                    // walking everything the runtime's bridging would, which is not this
+                    // package's list to keep. Foundation's own accessors read no such object as a
+                    // `Set` or as an array of `URL` either.
+                    return nil
                 }
 
                 // A sentinel standing where the whole value should be says what an absent key says —

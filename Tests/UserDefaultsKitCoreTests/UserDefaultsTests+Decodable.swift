@@ -322,6 +322,169 @@ final class UserDefaultsDecodableTests: UserDefaultsTestCase {
         #expect(userDefaults["float", default: Float(2.5)] == 2.5)
     }
 
+    // MARK: - Collections
+
+    // A stored array or dictionary is handed to the decoder as the object it is, and where there is
+    // an Objective-C runtime one of strings, numbers, booleans, dates or data is read without a
+    // tree made of it. Every kind is here, in both collections, because each is read by code of its
+    // own there.
+    @Test
+    func readsCollectionsOfPropertyListNativeValuesWrittenByFoundation() {
+        let date = Date(timeIntervalSinceReferenceDate: 1_000)
+        let data = Data([0x01, 0x02])
+
+        userDefaults.set([true, false], forKey: "bools")
+        userDefaults.set([1, -2], forKey: "ints")
+        userDefaults.set([1.5, -2.25], forKey: "doubles")
+        userDefaults.set(["a", "b"], forKey: "strings")
+        userDefaults.set([date], forKey: "dates")
+        userDefaults.set([data], forKey: "data")
+
+        #expect(userDefaults["bools", type: [Bool].self] == [true, false])
+        #expect(userDefaults["ints", type: [Int].self] == [1, -2])
+        #expect(userDefaults["doubles", type: [Double].self] == [1.5, -2.25])
+        #expect(userDefaults["strings", type: [String].self] == ["a", "b"])
+        #expect(userDefaults["dates", type: [Date].self] == [date])
+        #expect(userDefaults["data", type: [Data].self] == [data])
+
+        userDefaults.set(["on": true, "off": false], forKey: "boolsByName")
+        userDefaults.set(["one": 1, "two": -2], forKey: "intsByName")
+        userDefaults.set(["half": 0.5], forKey: "doublesByName")
+        userDefaults.set(["a": "b"], forKey: "stringsByName")
+        userDefaults.set(["then": date], forKey: "datesByName")
+        userDefaults.set(["bytes": data], forKey: "dataByName")
+
+        #expect(userDefaults["boolsByName", type: [String: Bool].self] == ["on": true, "off": false])
+        #expect(userDefaults["intsByName", type: [String: Int].self] == ["one": 1, "two": -2])
+        #expect(userDefaults["doublesByName", type: [String: Double].self] == ["half": 0.5])
+        #expect(userDefaults["stringsByName", type: [String: String].self] == ["a": "b"])
+        #expect(userDefaults["datesByName", type: [String: Date].self] == ["then": date])
+        #expect(userDefaults["dataByName", type: [String: Data].self] == ["bytes": data])
+    }
+
+    @Test
+    func readsEmptyCollections() {
+        userDefaults.set([Any](), forKey: "array")
+        userDefaults.set([String: Any](), forKey: "dictionary")
+
+        #expect(userDefaults["array", type: [Int].self] == [])
+        #expect(userDefaults["array", type: [String].self] == [])
+        #expect(userDefaults["dictionary", type: [String: Date].self] == [:])
+    }
+
+    @Test
+    func readsCollectionsOfCollectionsAndOfEncodedValues() {
+        let profile = Profile(name: "Jane Doe", age: 30, tags: ["swift"])
+
+        userDefaults.set([["a", "b"], []], forKey: "rows")
+        userDefaults.set(["odd": [1, 3], "even": [2]], forKey: "numbersByName")
+        userDefaults["profiles"] = [profile]
+
+        #expect(userDefaults["rows", type: [[String]].self] == [["a", "b"], []])
+        #expect(
+            userDefaults["numbersByName", type: [String: [Int]].self] == ["odd": [1, 3], "even": [2]]
+        )
+        #expect(userDefaults["profiles", type: [Profile].self] == [profile])
+        #expect(userDefaults["rows", type: [[String]]?.self] == [["a", "b"], []])
+    }
+
+    // The numeric rules hold inside a collection as they do at the top, which is what the
+    // subscript's documentation promises of them.
+    @Test
+    func readsNumbersInACollectionAsOneAnother() {
+        userDefaults.set([1, 0], forKey: "ints")
+        userDefaults.set([1.5, 2.5], forKey: "doubles")
+        userDefaults.set(["one": 1, "half": 0.5], forKey: "numbersByName")
+
+        #expect(userDefaults["ints", type: [Double].self] == [1, 0])
+        #expect(userDefaults["ints", type: [Bool].self] == [true, false])
+        #expect(userDefaults["doubles", type: [Int].self] == [1, 2])
+        #expect(userDefaults["doubles", type: [Float].self] == [1.5, 2.5])
+        #expect(userDefaults["doubles", type: [Bool].self] == nil)
+        #expect(userDefaults["numbersByName", type: [String: Double].self] == ["one": 1, "half": 0.5])
+        #expect(userDefaults["numbersByName", type: [String: Int].self] == ["one": 1, "half": 0])
+    }
+
+    // And so does the one that does not hold. The cast is where this would go wrong: on Darwin a
+    // stored `(true, false)` casts to `[Int]` as `[1, 0]`, so a refusal that is not about the
+    // sentinel has to end at the decoder for a collection as it does for a single value.
+    @Test
+    func doesNotReadBooleansInACollectionAsNumbers() {
+        userDefaults.set([true, false], forKey: "flags")
+        userDefaults.set(["on": true], forKey: "flagsByName")
+
+        #expect(userDefaults["flags", type: [Int].self] == nil)
+        #expect(userDefaults["flags", type: [Double].self] == nil)
+        #expect(userDefaults["flagsByName", type: [String: Int].self] == nil)
+        #expect(userDefaults["flags", type: [Int].self, default: [7]] == [7])
+    }
+
+    @Test
+    func returnsNilWhenACollectionHoldsAValueOfAnotherType() {
+        userDefaults.set([1, "two"], forKey: "mixed")
+        userDefaults.set(["one": 1, "two": "two"], forKey: "mixedByName")
+
+        #expect(userDefaults["mixed", type: [Int].self] == nil)
+        #expect(userDefaults["mixed", type: [String].self] == nil)
+        #expect(userDefaults["mixedByName", type: [String: Int].self] == nil)
+        #expect(userDefaults["mixed", type: [Int].self, default: [7]] == [7])
+    }
+
+    // What `fallsBackToTheDefaultValueWhenANumberIsTooLargeForAnInt` holds for a number on its own.
+    // Here the number is an element, and that is what keeps this apart from a stored object that is
+    // no property list at all, which is the one thing a collection is cast for.
+    @Test
+    func fallsBackToTheDefaultValueWhenANumberInACollectionIsTooLargeForAnInt() {
+        userDefaults.set([1, 1e300], forKey: "huge")
+
+        #expect(userDefaults["huge", type: [Int].self] == nil)
+        #expect(userDefaults["huge", type: [Int].self, default: [7]] == [7])
+        #expect(userDefaults["huge", default: [Int]?([7])] == [7])
+    }
+
+    // The sentinel pair of the tests above, in a dictionary.
+    @Test
+    func readsNilValuesInADictionaryBackAsNil() {
+        userDefaults["names"] = ["a": "x", "b": nil] as [String: String?]
+
+        #expect(userDefaults["names", type: [String: String?].self] == ["a": "x", "b": nil])
+    }
+
+    @Test
+    func readsAStringInADictionaryThatMatchesTheNullSentinel() {
+        userDefaults["names"] = ["a": "x", "b": "$null"]
+
+        #expect(userDefaults["names", type: [String: String].self] == ["a": "x", "b": "$null"])
+    }
+
+    // A type that reads a whole collection and then turns it down says so the way the decoder says
+    // a stored object is no property list: corrupted data, at a coding path that is empty. The
+    // object is a property list here, so there is nothing for a cast to answer and the read is
+    // `nil`.
+    @Test
+    func returnsNilWhenATypeRefusesTheCollectionItIsStoredAs() {
+        userDefaults.set([1, 2, 3], forKey: "version")
+        userDefaults.set([1, 2], forKey: "short")
+
+        #expect(userDefaults["version", type: Version.self] == Version(components: [1, 2, 3]))
+        #expect(userDefaults["short", type: Version.self] == nil)
+        #expect(userDefaults["short", default: Version(components: [0, 0, 0])].components == [0, 0, 0])
+    }
+
+    // A type that holds no reference is never asked whether what is stored for it is a
+    // collection, since no array and no dictionary is one. It can still be stored as one, or be
+    // asked for where one is stored, and both are read by the tree as they always were.
+    @Test
+    func readsATypeThatHoldsNoReferenceFromAStoredCollection() {
+        userDefaults.set(["x": 1, "y": 2], forKey: "point")
+        userDefaults.set([1, 2], forKey: "numbers")
+
+        #expect(userDefaults["point", type: Point.self] == Point(x: 1, y: 2))
+        #expect(userDefaults["numbers", type: Point.self] == nil)
+        #expect(userDefaults["numbers", type: Int.self] == nil)
+        #expect(userDefaults["numbers", default: 7] == 7)
+    }
+
     // MARK: - Optional value types
 
     // An absent key has to read back as a *missing* value, not as a present-but-nil one. If
@@ -366,5 +529,48 @@ final class UserDefaultsDecodableTests: UserDefaultsTestCase {
 
         #expect(userDefaults["url", type: URL?.self] == url)
         #endif
+    }
+}
+
+/// Two numbers and nothing else, so a value of it holds no reference.
+private struct Point: Codable, Equatable {
+    /// The horizontal coordinate.
+    var x: Int
+    /// The vertical coordinate.
+    var y: Int
+}
+
+/// Three numbers, stored as an array of them and refused when there are not three.
+///
+/// A type that reads a whole collection through a single-value container and then judges it. Its
+/// refusal is the one a type can make that looks, to a caller of the decoder, like the decoder
+/// turning down the stored object itself.
+private struct Version: Codable, Equatable {
+    /// The major, minor and patch numbers, in that order.
+    var components: [Int]
+
+    /// Creates a version from its three numbers.
+    init(components: [Int]) {
+        self.components = components
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let components = try container.decode([Int].self)
+
+        guard components.count == 3 else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "A version is three numbers, and \(components.count) were stored."
+            )
+        }
+
+        self.components = components
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+
+        try container.encode(components)
     }
 }
